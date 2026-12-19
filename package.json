@@ -1,0 +1,12 @@
+{
+  "name": "orb-ops",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node test/selftest.js",
+    "backtest": "node src/backtest.js"
+  },
+  "engines": { "node": ">=20" }
+}

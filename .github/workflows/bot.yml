@@ -1,0 +1,41 @@
+name: ORB bot (paper)
+# Two windows per session, 09:29-12:58 and 12:58-15:57 ET (GitHub jobs stop at 6 h).
+# Cron is UTC, so each window has an EDT and an EST entry; src/runner.js works out the window itself
+# and exits at once when the market is closed. Bracket stop/target legs are held at Alpaca between runs.
+on:
+  schedule:
+    - cron: '47 12 * * 1-5'
+    - cron: '47 13 * * 1-5'
+    - cron: '41 16 * * 1-5'
+    - cron: '41 17 * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: orb-bot
+  cancel-in-progress: false
+jobs:
+  trade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check out the bot-data branch
+        run: |
+          git config --global user.name "orb-ops bot"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin bot-data >/dev/null; then
+            git fetch -q origin bot-data
+            git worktree add -q botdata origin/bot-data
+          else
+            git worktree add -q --detach botdata
+            cd botdata && git checkout -q --orphan bot-data && git rm -rqf .
+          fi
+      - run: node src/runner.js
+        env:
+          ALPACA_KEY_ID: ${{ secrets.ALPACA_KEY_ID }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          SYMBOL: ${{ vars.SYMBOL || 'SPY' }}

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ORB Ops — the depot</title>
+<meta name="claude:search" content="A walkable 3D trading-bot office set in a converted steel depot under sodium work lamps. The back wall is an LED board of the trading session with two steel shutters locked on the opening range. You can walk the floor in first person and read each agent's job board as it works. Also known as an algo trading control room or bot mission control.">
+<style>
+  :root { --bg:#0a0c0a; --ink:#e3e0d6; --dim:#9a968a; --phos:#9dff7a; --sodium:#ff9a3c; --amber:#ffb347; --red:#ff4a3d; }
+  * { box-sizing: border-box; min-width: 0; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.45 "Cascadia Mono", Consolas, ui-monospace, monospace; overflow: hidden; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  #scene { position: fixed; inset: 0; }
+  button { font: inherit; cursor: pointer; min-height: 44px; padding: 8px 12px; border: 1px solid #5a564c; background: #181a16; color: var(--ink); }
+  button:focus-visible { outline: 2px solid var(--phos); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div id="scene" aria-hidden="true"></div>
+
+<style>
+  .tag { padding: 2px 7px; background: #0a0c0acc; color: var(--dim); font-size: 13px; letter-spacing: .04em; white-space: nowrap; border-bottom: 2px solid currentColor; }
+  .tag[data-state="working"] { color: var(--phos); } .tag[data-state="alert"] { color: var(--amber); } .tag[data-state="error"] { color: var(--red); }
+  #hud { position: fixed; top: 12px; right: 12px; bottom: 12px; width: min(350px, 44vw); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+  .panel { pointer-events: auto; background: #12140fe8; border: 1px solid #34362e; padding: 10px 12px; }
+  h1 { margin: 0 0 2px; font-size: 20px; line-height: 1.1; color: var(--sodium); font-weight: 700; }
+  .row { display: flex; justify-content: space-between; gap: 10px; } .k { color: var(--dim); }
+  #mode { color: var(--amber); }
+  #phase { color: var(--phos); }
+  #log { flex: 1; min-height: 60px; overflow: auto; font-size: 13px; } #log div { border-bottom: 1px dashed #2a2c26; padding: 3px 0; }
+  .pos { color: var(--phos); } .neg { color: var(--red); }
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  #walk { flex: 1 1 100%; border-color: var(--sodium); color: var(--sodium); font-weight: 700; }
+  #kill { flex: 1; border-color: var(--red); background: #2e0c09; color: #fff; font-weight: 700; }
+  #kill[disabled] { opacity: .6; cursor: default; }
+  .note { font-size: 13px; color: var(--dim); margin: 8px 0 0; }
+  #fps { position: fixed; left: 10px; bottom: 8px; color: var(--dim); font-size: 13px; }
+  @media (max-width: 700px) { #hud { width: auto; left: 12px; top: auto; height: 52vh; } }
+  body.walking #hud .panel.detail, body.walking #log { display: none; }
+  body.walking #hud { bottom: auto; }
+</style>
+<aside id="hud" aria-label="Trading status">
+  <div class="panel">
+    <h1>ORB Ops</h1>
+    <div class="row"><span class="k">Opening range breakout, 15 min</span><span id="mode">…</span></div>
+    <div class="row"><span class="k">State</span><span id="phase" aria-live="polite">waiting</span></div>
+  </div>
+  <div class="panel detail">
+    <div class="row"><span class="k">Symbol · day</span><span id="sym">–</span></div>
+    <div class="row"><span class="k">Equity at open</span><span id="eq">–</span></div>
+    <div class="row"><span class="k">Opening range</span><span id="range">building…</span></div>
+    <div class="row"><span class="k">Position</span><span id="posn">flat</span></div>
+    <div class="row"><span class="k">Session P&amp;L (engine)</span><span id="pnl">0.00</span></div>
+  </div>
+  <div class="panel" id="log" aria-label="Trade journal"></div>
+  <div class="panel">
+    <div class="btns">
+      <button id="walk">Walk the floor</button>
+      <button id="kill">Kill switch</button>
+      <button id="sound" aria-pressed="false">Sound: off</button>
+    </div>
+    <p class="note">Not financial advice. No profit guarantee. One fixed rule set, run the same way every day; losing days happen. <span id="note"></span></p>
+  </div>
+</aside>
+
+<style>
+  #cross, #hint, #inspect, #pad { display: none; }
+  body.walking #cross { display: block; position: fixed; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid var(--sodium); border-radius: 50%; pointer-events: none; opacity: .7; }
+  body.walking #hint { display: block; position: fixed; left: 12px; top: 12px; max-width: calc(100vw - 390px); background: #12140fe0; padding: 6px 10px; color: var(--dim); font-size: 13px; }
+  body.walking #inspect:not([hidden]) { display: block; position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); width: min(560px, calc(100vw - 24px)); background: #070b06f0; border: 1px solid #2f4a24; padding: 12px 16px; color: var(--phos); }
+  #inspect h2 { margin: 0; font-size: 22px; line-height: 1.1; }
+  #i-job { color: var(--dim); font-size: 13px; }
+  #i-task { white-space: pre-line; margin: 8px 0; font-size: 16px; }
+  #i-log { margin: 0; padding: 0; list-style: none; font-size: 13px; color: #7fb86a; max-height: 7.5em; overflow: auto; }
+  @media (pointer: coarse) { body.walking #pad { display: flex; gap: 10px; position: fixed; left: 14px; bottom: 18px; } #pad button { width: 64px; height: 64px; font-size: 22px; } body.walking #inspect:not([hidden]) { bottom: 100px; } }
+</style>
+<div id="cross" aria-hidden="true"></div>
+<p id="hint">You're on the floor. W A S D or the arrow keys to move, Shift to run, mouse or drag to look. Walk up to a desk to read what that agent is doing. F or Esc to leave.</p>
+<section id="inspect" hidden aria-live="polite" aria-label="Agent you are looking at">
+  <h2 id="i-name"></h2>
+  <div id="i-job"></div>
+  <div id="i-task"></div>
+  <ul id="i-log"></ul>
+</section>
+<div id="pad"><button id="fwd" aria-label="Walk forward">▲</button><button id="back" aria-label="Walk back">▼</button></div>
+
+<div id="fps"></div>
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three/build/three.module.js",
+  "three/addons/": "./vendor/three/examples/jsm/"
+} }
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

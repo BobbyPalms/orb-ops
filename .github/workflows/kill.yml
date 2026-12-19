@@ -1,0 +1,45 @@
+name: Kill switch
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: kill = cancel the bot, flatten SPY, stay off. rearm = allow the next session.
+        type: choice
+        options: [kill, rearm]
+        default: kill
+permissions:
+  contents: write
+  actions: write
+jobs:
+  kill:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel running and queued bot jobs
+        if: inputs.action == 'kill'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for s in in_progress queued; do
+            for id in $(gh run list --workflow bot.yml --status $s --json databaseId -q '.[].databaseId'); do gh run cancel $id || true; done
+          done
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check out the bot-data branch
+        run: |
+          git config --global user.name "orb-ops bot"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin bot-data >/dev/null; then
+            git fetch -q origin bot-data
+            git worktree add -q botdata origin/bot-data
+          else
+            git worktree add -q --detach botdata
+            cd botdata && git checkout -q --orphan bot-data && git rm -rqf .
+          fi
+      - run: node src/runner.js --${{ inputs.action }}
+        env:
+          ALPACA_KEY_ID: ${{ secrets.ALPACA_KEY_ID }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          SYMBOL: ${{ vars.SYMBOL || 'SPY' }}
