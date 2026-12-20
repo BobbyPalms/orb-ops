@@ -245,7 +245,7 @@ function drawWall() {
   const title = `${S.symbol || 'SIM'}   ${S.rng.locked ? `RANGE ${fmt(S.rng.lo)} – ${fmt(S.rng.hi)}` : 'RANGE BUILDING'}   ${S.clock} ET`;
   if (title !== titleShown) {
     titleShown = title;
-    const g = titleCv.getContext('2d');
+    const g = titleCv.getContext('2d', { willReadFrequently: true }); // CPU canvas: uploads without a GPU readback stall
     g.clearRect(0, 0, titleCv.width, titleCv.height);
     g.font = 'bold 72px "Cascadia Mono", Consolas, monospace';
     g.fillStyle = AMBER;
@@ -361,7 +361,7 @@ function drawBoard(st) {
   st.dirty = false;
   if (key === st.drawn) return false; // same text: skip the 2048 px redraw and upload
   st.drawn = key;
-  const { cv, t } = st.board, g = cv.getContext('2d'), k = cv.width / 512, W = 512, H = cv.height / k;
+  const { cv, t } = st.board, g = cv.getContext('2d', { willReadFrequently: true }), k = cv.width / 512, W = 512, H = cv.height / k;
   g.setTransform(k, 0, 0, k, 0, 0);
   const ink = st.state === 'error' ? RED : st.state === 'alert' ? AMBER : PHOSPHOR;
   g.fillStyle = '#070b06'; g.fillRect(0, 0, W, H);
