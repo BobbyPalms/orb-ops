@@ -20,7 +20,7 @@ const SODIUM = 0xff9a3c, PHOSPHOR = '#9dff7a', AMBER = '#ffb347', RED = '#ff4a3d
 
 // ---------- renderer / camera ----------
 const host = $('scene');
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); // ask for the discrete GPU on dual-GPU PCs
 // 4K: render at least a 3840x2160 buffer (supersampled on smaller screens); the 60 fps scaler below steps down only when needed
 const maxPR = () => Math.min(3, Math.max(devicePixelRatio, 3840 / innerWidth, 2160 / innerHeight));
 let MAX_PR = maxPR();
@@ -165,16 +165,45 @@ const S = {
 // ---------- the range wall: the session across the back wall as an LED board ----------
 // x = minutes 09:30-16:00, y = price. Two steel shutters lock onto the opening range high and low.
 const WALL = { w: 19, h: 4.4, y: 3.15, z: -7.95 };
-const wallCv = document.createElement('canvas');
-wallCv.width = 3840; wallCv.height = 889; // 4K LED wall
-const wallTex = new THREE.CanvasTexture(wallCv);
+// The LED grid is a shader over a 190x44 colour texture: sharp at any resolution, ~33 KB per update instead of a 4K canvas.
+const COLS = 190, ROWS = 44;
+const cellData = new Uint8Array(COLS * ROWS * 4);
+const cellTex = new THREE.DataTexture(cellData, COLS, ROWS);
+cellTex.magFilter = cellTex.minFilter = THREE.NearestFilter;
+cellTex.colorSpace = THREE.SRGBColorSpace;
+cellTex.needsUpdate = true;
 const ANISO = renderer.capabilities.getMaxAnisotropy();
-wallTex.anisotropy = ANISO;
-wallTex.colorSpace = THREE.SRGBColorSpace;
-const wallMesh = new THREE.Mesh(new THREE.PlaneGeometry(WALL.w, WALL.h), new THREE.MeshBasicMaterial({ map: wallTex, toneMapped: false }));
+const wallMat = new THREE.ShaderMaterial({
+  uniforms: { cells: { value: cellTex }, grid: { value: new THREE.Vector2(COLS, ROWS) }, off: { value: new THREE.Color(0x1d1710) }, back: { value: new THREE.Color(0x0d0b08) } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D cells; uniform vec2 grid; uniform vec3 off; uniform vec3 back; varying vec2 vUv;
+    void main() {
+      vec2 g = vec2(vUv.x, 1.0 - vUv.y) * grid;
+      vec2 cell = floor(g);
+      vec2 f = fract(g) - 0.5;
+      vec4 c = texture2D(cells, (cell + 0.5) / grid);
+      float d = max(abs(f.x), abs(f.y));                       // square LED with a soft edge
+      float aa = fwidth(d) + 1e-4;
+      float lit = 1.0 - smoothstep(0.38 - aa, 0.38 + aa, d);
+      vec3 led = mix(off, c.rgb * 2.2, c.a);                   // lit cells push past the bloom threshold
+      float scan = 0.85 + 0.15 * step(0.5, fract(g.y * 2.0));  // scan rows
+      gl_FragColor = vec4(mix(back, led, lit) * scan, 1.0);
+    }`,
+});
+const wallMesh = new THREE.Mesh(new THREE.PlaneGeometry(WALL.w, WALL.h), wallMat);
 wallMesh.position.set(0, WALL.y, WALL.z);
 scene.add(wallMesh);
 DYN.add(wallMesh);
+// title strip: small canvas, redrawn only when its text changes
+const titleCv = document.createElement('canvas');
+titleCv.width = 2048; titleCv.height = 128;
+const titleTex = new THREE.CanvasTexture(titleCv);
+titleTex.colorSpace = THREE.SRGBColorSpace;
+titleTex.generateMipmaps = false; titleTex.minFilter = THREE.LinearFilter;
+const titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(8, 0.5), new THREE.MeshBasicMaterial({ map: titleTex, transparent: true, toneMapped: false }));
+titleMesh.position.set(-WALL.w / 2 + 4.2, WALL.y + WALL.h / 2 - 0.3, WALL.z + 0.02);
+scene.add(titleMesh);
+DYN.add(titleMesh);
 box(WALL.w + 0.5, 0.3, 0.3, M.steel, 0, WALL.y + WALL.h / 2 + 0.15, WALL.z + 0.1);
 box(WALL.w + 0.5, 0.3, 0.3, M.steel, 0, WALL.y - WALL.h / 2 - 0.15, WALL.z + 0.1);
 const shutters = [0, 1].map(() => {
@@ -189,35 +218,40 @@ const shutters = [0, 1].map(() => {
 });
 shutters[0].y = WALL.y + WALL.h / 2 - 0.2; // parked open until the range locks
 shutters[1].y = WALL.y - WALL.h / 2 + 0.2;
-const LED = 8; // px per LED cell
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const LED_COL = { up: rgb(AMBER), down: rgb('#d9731f'), stop: rgb(RED), target: rgb('#f4f1e8') };
+let titleShown = '';
 function drawWall() {
-  const g = wallCv.getContext('2d'), W = 1520, H = 352, cols = W / LED, rows = H / LED; // layout space, scaled to the 4K canvas
-  g.setTransform(wallCv.width / W, 0, 0, wallCv.height / H, 0, 0);
-  g.fillStyle = '#0d0b08'; g.fillRect(0, 0, W, H);
-  const grid = Array.from({ length: rows }, () => new Array(cols).fill(null));
+  const cols = COLS, rows = ROWS;
+  cellData.fill(0);
   const bars = S.bars;
   const stop = S.plan?.stop ?? S.pos?.stop, target = S.plan?.target ?? S.pos?.target;
   const lines = [S.rng.hi, S.rng.lo, stop, target].filter(Number.isFinite);
   const lo = Math.min(...bars.map((b) => b.l), ...lines), hi = Math.max(...bars.map((b) => b.h), ...lines);
   const row = (p) => Math.round((rows - 4) - ((p - lo) / (hi - lo || 1)) * (rows - 10));
-  const put = (c, r, col) => { if (r >= 0 && r < rows && c >= 0 && c < cols) grid[r][c] = col; };
+  const put = (c, r, col) => {
+    if (r < 0 || r >= rows || c < 0 || c >= cols) return;
+    const i = (r * cols + c) * 4;
+    cellData[i] = col[0]; cellData[i + 1] = col[1]; cellData[i + 2] = col[2]; cellData[i + 3] = 255;
+  };
   if (bars.length) {
-    for (const [p, col] of [[stop, RED], [target, '#f4f1e8']]) if (Number.isFinite(p)) for (let c = 0; c < cols; c += 2) put(c, row(p), col);
+    for (const [p, col] of [[stop, LED_COL.stop], [target, LED_COL.target]]) if (Number.isFinite(p)) for (let c = 0; c < cols; c += 2) put(c, row(p), col);
     bars.forEach((b, i) => {
       const c = Math.round((i / 389) * (cols - 1));
-      for (let r = row(b.h); r <= row(b.l); r++) put(c, r, b.c >= b.o ? AMBER : '#d9731f');
+      for (let r = row(b.h); r <= row(b.l); r++) put(c, r, b.c >= b.o ? LED_COL.up : LED_COL.down);
     });
   }
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const col = grid[r][c];
-    g.fillStyle = col || '#1d1710';
-    g.fillRect(c * LED + 1, r * LED + 1, LED - 2, LED - 2);
+  cellTex.needsUpdate = true;
+  const title = `${S.symbol || 'SIM'}   ${S.rng.locked ? `RANGE ${fmt(S.rng.lo)} – ${fmt(S.rng.hi)}` : 'RANGE BUILDING'}   ${S.clock} ET`;
+  if (title !== titleShown) {
+    titleShown = title;
+    const g = titleCv.getContext('2d');
+    g.clearRect(0, 0, titleCv.width, titleCv.height);
+    g.font = 'bold 72px "Cascadia Mono", Consolas, monospace';
+    g.fillStyle = AMBER;
+    g.fillText(title, 16, 92);
+    titleTex.needsUpdate = true;
   }
-  g.font = 'bold 26px "Cascadia Mono", Consolas, monospace';
-  g.fillStyle = AMBER;
-  g.fillText(`${S.symbol || 'SIM'}   ${S.rng.locked ? `RANGE ${fmt(S.rng.lo)} – ${fmt(S.rng.hi)}` : 'RANGE BUILDING'}   ${S.clock} ET`, 14, 34);
-  for (let r = 0; r < H; r += 4) { g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(0, r, W, 1); } // scan rows
-  wallTex.needsUpdate = true;
   const toY = (p) => WALL.y + WALL.h / 2 - ((row(p) + 0.5) / rows) * WALL.h;
   if (bars.length && Number.isFinite(S.rng.hi)) { shutters[0].y = toY(S.rng.hi) + 0.12; shutters[1].y = toY(S.rng.lo) - 0.12; }
 }
@@ -231,7 +265,7 @@ function jobBoard(parent, w, h, x, y, z) {
   cv.width = 2048; cv.height = Math.round((2048 * h) / w); // drawn in 512-wide layout space, 4x scale
   const t = new THREE.CanvasTexture(cv);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = ANISO;
+  t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; // rebuilding mips on every update is what stalled frames
   DYN.add(box(w + 0.08, h + 0.08, 0.06, M.dark, x, y, z, parent));
   const mat = new THREE.MeshBasicMaterial({ map: t, toneMapped: false });
   for (const side of [1, -1]) { // readable from the walkway and from the table
@@ -323,6 +357,10 @@ function wrap(g, text, maxW) {
   return out;
 }
 function drawBoard(st) {
+  const key = `${st.state}|${st.task}|${st.log.slice(1, 4).join('|')}`;
+  st.dirty = false;
+  if (key === st.drawn) return false; // same text: skip the 2048 px redraw and upload
+  st.drawn = key;
   const { cv, t } = st.board, g = cv.getContext('2d'), k = cv.width / 512, W = 512, H = cv.height / k;
   g.setTransform(k, 0, 0, k, 0, 0);
   const ink = st.state === 'error' ? RED : st.state === 'alert' ? AMBER : PHOSPHOR;
@@ -345,7 +383,7 @@ function drawBoard(st) {
   g.globalAlpha = 1;
   for (let r = 0; r < H; r += 3) { g.fillStyle = 'rgba(0,0,0,.22)'; g.fillRect(0, r, W, 1); } // CRT rows
   t.needsUpdate = true;
-  st.dirty = false;
+  return true;
 }
 
 // ---------- boss walk mode ----------
@@ -484,6 +522,7 @@ function showInspect(st) {
 // ---------- render loop ----------
 const clock = new THREE.Clock();
 let frames = 0, fpsT = 0;
+const frameDts = [];
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime, now = performance.now();
   if (walk.on) stepWalk(dt); else controls.update();
@@ -505,14 +544,16 @@ renderer.setAnimationLoop(() => {
       st.el.textContent = st.state === 'idle' ? st.id : `${st.id} · ${st.state.toUpperCase()}`;
       st.dirty = true;
     }
-    if (st.dirty && boards < 2) { drawBoard(st); boards++; } // spread 4K canvas redraws across frames
+    if (st.dirty && boards < 1 && drawBoard(st)) boards++; // at most one 2048 px board upload per frame
   }
   if (S.wallDirty) { S.wallDirty = false; drawWall(); }
   composer.render();
   labels.render(scene, camera);
-  frames++; fpsT += dt;
+  frames++; fpsT += dt; frameDts.push(dt);
   if (fpsT >= 1.5) {
-    const fps = frames / fpsT;
+    frameDts.sort((a, b) => a - b);
+    const fps = 1 / frameDts[frameDts.length >> 1]; // median frame, not the average
+    frameDts.length = 0;
     // hold 60: trade resolution for frame rate, then win it back when there is headroom
     const next = fps < 55 ? Math.max(0.6, pixelRatio - 0.15) : fps > 59 ? Math.min(MAX_PR, pixelRatio + 0.05) : pixelRatio;
     if (next !== pixelRatio) { pixelRatio = next; renderer.setPixelRatio(pixelRatio); composer.setPixelRatio(pixelRatio); }
