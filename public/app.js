@@ -21,7 +21,9 @@ const SODIUM = 0xff9a3c, PHOSPHOR = '#9dff7a', AMBER = '#ffb347', RED = '#ff4a3d
 // ---------- renderer / camera ----------
 const host = $('scene');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-const MAX_PR = Math.min(devicePixelRatio, 1.5);
+// 4K: render at least a 3840x2160 buffer (supersampled on smaller screens); the 60 fps scaler below steps down only when needed
+const maxPR = () => Math.min(3, Math.max(devicePixelRatio, 3840 / innerWidth, 2160 / innerHeight));
+let MAX_PR = maxPR();
 let pixelRatio = MAX_PR;
 renderer.setPixelRatio(pixelRatio);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -45,7 +47,11 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight 
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 function resize() {
+  MAX_PR = maxPR();
+  pixelRatio = Math.min(pixelRatio, MAX_PR);
+  renderer.setPixelRatio(pixelRatio);
   renderer.setSize(innerWidth, innerHeight);
+  composer.setPixelRatio(pixelRatio);
   composer.setSize(innerWidth, innerHeight);
   labels.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
@@ -160,8 +166,10 @@ const S = {
 // x = minutes 09:30-16:00, y = price. Two steel shutters lock onto the opening range high and low.
 const WALL = { w: 19, h: 4.4, y: 3.15, z: -7.95 };
 const wallCv = document.createElement('canvas');
-wallCv.width = 1520; wallCv.height = 352;
+wallCv.width = 3840; wallCv.height = 889; // 4K LED wall
 const wallTex = new THREE.CanvasTexture(wallCv);
+const ANISO = renderer.capabilities.getMaxAnisotropy();
+wallTex.anisotropy = ANISO;
 wallTex.colorSpace = THREE.SRGBColorSpace;
 const wallMesh = new THREE.Mesh(new THREE.PlaneGeometry(WALL.w, WALL.h), new THREE.MeshBasicMaterial({ map: wallTex, toneMapped: false }));
 wallMesh.position.set(0, WALL.y, WALL.z);
@@ -183,7 +191,8 @@ shutters[0].y = WALL.y + WALL.h / 2 - 0.2; // parked open until the range locks
 shutters[1].y = WALL.y - WALL.h / 2 + 0.2;
 const LED = 8; // px per LED cell
 function drawWall() {
-  const g = wallCv.getContext('2d'), W = wallCv.width, H = wallCv.height, cols = W / LED, rows = H / LED;
+  const g = wallCv.getContext('2d'), W = 1520, H = 352, cols = W / LED, rows = H / LED; // layout space, scaled to the 4K canvas
+  g.setTransform(wallCv.width / W, 0, 0, wallCv.height / H, 0, 0);
   g.fillStyle = '#0d0b08'; g.fillRect(0, 0, W, H);
   const grid = Array.from({ length: rows }, () => new Array(cols).fill(null));
   const bars = S.bars;
@@ -219,9 +228,10 @@ const JOBS = { COMMAND: 'orchestrator', FEED: 'market data', RANGE: 'opening ran
 const stations = {};
 function jobBoard(parent, w, h, x, y, z) {
   const cv = document.createElement('canvas');
-  cv.width = 512; cv.height = Math.round((512 * h) / w);
+  cv.width = 2048; cv.height = Math.round((2048 * h) / w); // drawn in 512-wide layout space, 4x scale
   const t = new THREE.CanvasTexture(cv);
   t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = ANISO;
   DYN.add(box(w + 0.08, h + 0.08, 0.06, M.dark, x, y, z, parent));
   const mat = new THREE.MeshBasicMaterial({ map: t, toneMapped: false });
   for (const side of [1, -1]) { // readable from the walkway and from the table
@@ -287,6 +297,7 @@ IDS.forEach((id, i) => {
 
 // ---------- station state + job boards ----------
 const STATE_HEX = { idle: 0x000000, working: 0xd8ffd0, alert: 0xffa020, error: 0xff2a1a };
+const AGENT_HEX = { COMMAND: 0xfff1d8, FEED: 0x2f6db5, RANGE: 0xc9a227, TRIGGER: 0xb8322a, RISK: 0x2e8b6a, EXEC: 0xdcdcd6, LEDGER: 0x7a4fa0 }; // warden paint
 function setState(id, state, ms) {
   const st = stations[id];
   if (!st || st.state === 'error') return;
@@ -312,9 +323,12 @@ function wrap(g, text, maxW) {
   return out;
 }
 function drawBoard(st) {
-  const { cv, t } = st.board, g = cv.getContext('2d'), W = cv.width, H = cv.height;
+  const { cv, t } = st.board, g = cv.getContext('2d'), k = cv.width / 512, W = 512, H = cv.height / k;
+  g.setTransform(k, 0, 0, k, 0, 0);
   const ink = st.state === 'error' ? RED : st.state === 'alert' ? AMBER : PHOSPHOR;
   g.fillStyle = '#070b06'; g.fillRect(0, 0, W, H);
+  g.fillStyle = `#${AGENT_HEX[st.id].toString(16).padStart(6, '0')}`;
+  g.fillRect(0, 0, W, 8); // agent color bar, same paint as the warden
   g.fillStyle = ink;
   g.font = 'bold 34px "Cascadia Mono", Consolas, monospace';
   g.fillText(st.id, 18, 44);
@@ -478,7 +492,7 @@ renderer.setAnimationLoop(() => {
   for (const st of Object.values(stations)) {
     if (st.state !== 'idle' && st.state !== 'error' && now > st.until) st.state = 'idle';
     const k = st.state === 'idle' ? 0 : st.state === 'error' && !reduced ? (Math.floor(t * 4) % 2 ? 1 : 0.2) : 1; // 2 Hz strobe on error
-    const hex = STATE_HEX[st.state];
+    const hex = st.state === 'working' ? AGENT_HEX[st.id] : STATE_HEX[st.state];
     st.lamp.material.emissive.setHex(hex);
     st.lamp.material.emissiveIntensity = 3 * k;
     if (st.state === 'working' && !reduced) st.lamp.rotation.y += dt * 9; // beacon turns while the agent works
@@ -491,7 +505,7 @@ renderer.setAnimationLoop(() => {
       st.el.textContent = st.state === 'idle' ? st.id : `${st.id} · ${st.state.toUpperCase()}`;
       st.dirty = true;
     }
-    if (st.dirty && boards < 3) { drawBoard(st); boards++; } // spread canvas redraws across frames
+    if (st.dirty && boards < 2) { drawBoard(st); boards++; } // spread 4K canvas redraws across frames
   }
   if (S.wallDirty) { S.wallDirty = false; drawWall(); }
   composer.render();
@@ -652,6 +666,7 @@ function loadDepot() {
     gltf.scene.traverse((o) => {
       if (!o.isMesh) return;
       const m = o.material;
+      if (m.map) m.map.anisotropy = ANISO; // keeps the 4K bakes sharp on the floor at a low angle
       o.material = new THREE.MeshBasicMaterial({ map: m.map ?? null, color: m.map ? 0xffffff : m.color, side: m.side });
       o.matrixAutoUpdate = false; o.updateMatrix();
     });

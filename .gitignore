@@ -3,3 +3,5 @@ data/
 node_modules/
 .impeccable/
 _site/
+blender/bake_cache/
+blender/bake.log

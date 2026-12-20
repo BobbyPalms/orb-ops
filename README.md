@@ -79,7 +79,7 @@ In PAPER mode the stop and target are bracket legs held at Alpaca. The server se
 
 ## The office
 
-The office is a converted steel depot under sodium work lamps. The room is modelled and light-baked in Blender: `blender/depot.py` builds it, bakes Cycles lighting (bounce light, AO, grime) into 7 textures, and exports `public/depot.glb`, which has 115k triangles and is compressed with meshopt. The site draws the baked room unlit and adds bloom. It lowers render resolution to hold 60 fps on slower GPUs; the fps counter shows the current resolution. The live parts (LED wall, shutters, job boards, beacons) are drawn in code on top. Walk collision comes from the depot's own geometry.
+The office is a converted steel depot under sodium work lamps. The room is modelled and light-baked in Blender: `blender/depot.py` builds it, bakes Cycles lighting (bounce light, AO, grime) into 8 textures (4096 px for floor, walls, structure, desks and wardens), and exports `public/depot.glb`: 204k triangles, 6.7 MB after meshopt. The six operators are original "depot wardens": welder-style faceplates, exposed exo-frames and power cells, painted in their agent's color. The site draws the baked room unlit and adds bloom. It lowers render resolution to hold 60 fps on slower GPUs; the fps counter shows the current resolution. The live parts (LED wall, shutters, job boards, beacons) are drawn in code on top. Walk collision comes from the depot's own geometry.
 
 Rebuild the room: `python3 blender/depot.py`, or `blender --background --python blender/depot.py`, then `npx @gltf-transform/cli meshopt public/depot.glb public/depot.glb`.
 
