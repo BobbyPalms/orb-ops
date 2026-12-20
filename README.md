@@ -79,7 +79,9 @@ In PAPER mode the stop and target are bracket legs held at Alpaca. The server se
 
 ## The office
 
-The office is a converted steel depot under sodium work lamps.
+The office is a converted steel depot under sodium work lamps. The room is modelled and light-baked in Blender: `blender/depot.py` builds it, bakes Cycles lighting (bounce light, AO, grime) into 7 textures, and exports `public/depot.glb`, which has 115k triangles and is compressed with meshopt. The site draws the baked room unlit and adds bloom. It lowers render resolution to hold 60 fps on slower GPUs; the fps counter shows the current resolution. The live parts (LED wall, shutters, job boards, beacons) are drawn in code on top. Walk collision comes from the depot's own geometry.
+
+Rebuild the room: `python3 blender/depot.py`, or `blender --background --python blender/depot.py`, then `npx @gltf-transform/cli meshopt public/depot.glb public/depot.glb`.
 
 - **Range wall:** the back wall is an LED board of the session, one column per minute from 09:30 to 16:00. Two steel shutters slide onto the opening range high and low when it locks at 09:45. The stop shows as a red dotted line and the target as a white one.
 - **Command table:** the orchestrator (COMMAND) sits at the centre.
@@ -93,7 +95,7 @@ The office is a converted steel depot under sodium work lamps.
 - Esc or F to leave.
 - On a phone: drag to look, hold ▲ ▼ to walk.
 
-Sounds are synthesized in the browser and stay off until you press Sound. Art direction and the QA checklist are in `docs/OFFICE_DESIGN.md`. `blender/build_office.py` still exports a Blender model of the first office layout. The site no longer loads it, because the walkable office is built in code so its boards can show live data.
+Sounds are synthesized in the browser and stay off until you press Sound. Art direction and the QA checklist are in `docs/OFFICE_DESIGN.md`.
 
 ## Reference
 

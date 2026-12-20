@@ -3,6 +3,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { createDay, etHHMM, RULES } from './src/strategy.js';
 import { simDay } from './src/sim.js';
 import { stepBar } from './src/pipeline.js';
@@ -15,7 +21,9 @@ const SODIUM = 0xff9a3c, PHOSPHOR = '#9dff7a', AMBER = '#ffb347', RED = '#ff4a3d
 // ---------- renderer / camera ----------
 const host = $('scene');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+const MAX_PR = Math.min(devicePixelRatio, 1.5);
+let pixelRatio = MAX_PR;
+renderer.setPixelRatio(pixelRatio);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.15;
 host.appendChild(renderer.domElement);
@@ -31,8 +39,14 @@ camera.position.copy(OVERVIEW.pos);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.copy(OVERVIEW.target);
 Object.assign(controls, { enableDamping: true, maxPolarAngle: 1.4, minDistance: 5, maxDistance: 22 });
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.6, 0.45, 0.8); // only lamps, LEDs and screens clear the threshold
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
 function resize() {
   renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
   labels.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
@@ -96,6 +110,7 @@ const M = {
   paint: new THREE.MeshBasicMaterial({ color: 0xc79a2a, transparent: true, opacity: 0.55 }),
   bulb: new THREE.MeshStandardMaterial({ color: 0, emissive: SODIUM, emissiveIntensity: 3 }),
 };
+const DYN = new Set(); // live parts drawn by code; everything else is replaced by the baked Blender depot
 const box = (w, h, d, m, x, y, z, parent = scene) => {
   const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
   o.position.set(x, y, z);
@@ -151,6 +166,7 @@ wallTex.colorSpace = THREE.SRGBColorSpace;
 const wallMesh = new THREE.Mesh(new THREE.PlaneGeometry(WALL.w, WALL.h), new THREE.MeshBasicMaterial({ map: wallTex, toneMapped: false }));
 wallMesh.position.set(0, WALL.y, WALL.z);
 scene.add(wallMesh);
+DYN.add(wallMesh);
 box(WALL.w + 0.5, 0.3, 0.3, M.steel, 0, WALL.y + WALL.h / 2 + 0.15, WALL.z + 0.1);
 box(WALL.w + 0.5, 0.3, 0.3, M.steel, 0, WALL.y - WALL.h / 2 - 0.15, WALL.z + 0.1);
 const shutters = [0, 1].map(() => {
@@ -160,6 +176,7 @@ const shutters = [0, 1].map(() => {
   for (const x of [-WALL.w / 2 - 0.35, WALL.w / 2 + 0.35]) box(0.3, 0.5, 0.5, M.red, x, 0, 0, g); // guide blocks
   g.position.set(0, WALL.y, WALL.z + 0.3);
   scene.add(g);
+  DYN.add(g);
   return { g, y: WALL.y };
 });
 shutters[0].y = WALL.y + WALL.h / 2 - 0.2; // parked open until the range locks
@@ -205,22 +222,24 @@ function jobBoard(parent, w, h, x, y, z) {
   cv.width = 512; cv.height = Math.round((512 * h) / w);
   const t = new THREE.CanvasTexture(cv);
   t.colorSpace = THREE.SRGBColorSpace;
-  box(w + 0.08, h + 0.08, 0.06, M.dark, x, y, z, parent);
+  DYN.add(box(w + 0.08, h + 0.08, 0.06, M.dark, x, y, z, parent));
   const mat = new THREE.MeshBasicMaterial({ map: t, toneMapped: false });
   for (const side of [1, -1]) { // readable from the walkway and from the table
     const s = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
     s.position.set(x, y, z + 0.035 * side);
     if (side < 0) s.rotation.y = Math.PI;
     parent.add(s);
+    DYN.add(s);
   }
   return { cv, t };
 }
 function beacon(parent, x, y, z) {
-  box(0.06, 0.5, 0.06, M.dark, x, y - 0.3, z, parent);
+  DYN.add(box(0.06, 0.5, 0.06, M.dark, x, y - 0.3, z, parent));
   const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.22, 10), new THREE.MeshStandardMaterial({ color: 0x221a12, emissive: 0 }));
   lamp.position.set(x, y, z);
   lamp.add(new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.24, 6, 1, true), new THREE.MeshBasicMaterial({ color: 0x111111, wireframe: true })));
   parent.add(lamp);
+  DYN.add(lamp);
   return lamp;
 }
 function addStation(id, group, lamp, light, board, tagY) {
@@ -384,11 +403,15 @@ function stepWalk(dt) {
   const speed = (k.ShiftLeft || k.ShiftRight ? 5.5 : 2.8) * dt;
   const fx = -Math.sin(walk.yaw), fz = -Math.cos(walk.yaw);
   const p = camera.position;
-  p.x += (fx * f - fz * s) * speed;
-  p.z += (fz * f + fx * s) * speed;
-  for (const c of COLLIDE) {
-    const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz);
-    if (d < c.r) { p.x = c.x + (dx / (d || 1)) * c.r; p.z = c.z + (dz / (d || 1)) * c.r; }
+  const nx = p.x + (fx * f - fz * s) * speed, nz = p.z + (fz * f + fx * s) * speed;
+  if (walkGrid) { // slide along whatever the baked depot puts in the way
+    if (free(nx, nz)) { p.x = nx; p.z = nz; } else if (free(nx, p.z)) p.x = nx; else if (free(p.x, nz)) p.z = nz;
+  } else {
+    p.x = nx; p.z = nz;
+    for (const c of COLLIDE) {
+      const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz);
+      if (d < c.r) { p.x = c.x + (dx / (d || 1)) * c.r; p.z = c.z + (dz / (d || 1)) * c.r; }
+    }
   }
   p.x = THREE.MathUtils.clamp(p.x, -11.3, 11.3);
   p.z = THREE.MathUtils.clamp(p.z, -7.4, p.x > -1.1 && p.x < 1.1 ? 9.5 : 7.7); // the door gap lets you step out
@@ -402,6 +425,35 @@ function stepWalk(dt) {
   }
   showInspect(best);
 }
+// Walk collision from the depot's own triangles: any geometry between shin and head height blocks a 20 cm cell.
+const GRID = { cell: 0.2, x0: -13, z0: -9, w: 130, h: 100 };
+let walkGrid = null;
+function buildWalkGrid(root) {
+  const g = new Uint8Array(GRID.w * GRID.h), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const cx = (x) => Math.floor((x - GRID.x0) / GRID.cell), cz = (z) => Math.floor((z - GRID.z0) / GRID.cell);
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const pos = o.geometry.attributes.position, idx = o.geometry.index, n = idx ? idx.count : pos.count;
+    for (let i = 0; i < n; i += 3) {
+      const [i0, i1, i2] = idx ? [idx.getX(i), idx.getX(i + 1), idx.getX(i + 2)] : [i, i + 1, i + 2];
+      a.fromBufferAttribute(pos, i0).applyMatrix4(o.matrixWorld);
+      b.fromBufferAttribute(pos, i1).applyMatrix4(o.matrixWorld);
+      c.fromBufferAttribute(pos, i2).applyMatrix4(o.matrixWorld);
+      if (Math.max(a.y, b.y, c.y) < 0.3 || Math.min(a.y, b.y, c.y) > 1.85) continue; // floor decals and overhead structure
+      for (let x = Math.max(0, cx(Math.min(a.x, b.x, c.x))); x <= Math.min(GRID.w - 1, cx(Math.max(a.x, b.x, c.x))); x++)
+        for (let z = Math.max(0, cz(Math.min(a.z, b.z, c.z))); z <= Math.min(GRID.h - 1, cz(Math.max(a.z, b.z, c.z))); z++) g[z * GRID.w + x] = 1;
+    }
+  });
+  return g;
+}
+const blocked = (x, z) => {
+  const ix = Math.floor((x - GRID.x0) / GRID.cell), iz = Math.floor((z - GRID.z0) / GRID.cell);
+  return ix < 0 || iz < 0 || ix >= GRID.w || iz >= GRID.h || walkGrid[iz * GRID.w + ix] === 1;
+};
+const R = 0.28; // body radius
+const free = (x, z) => !blocked(x - R, z - R) && !blocked(x + R, z - R) && !blocked(x - R, z + R) && !blocked(x + R, z + R) && !blocked(x, z);
+
 let inspectShown = '';
 function showInspect(st) {
   const key = st ? `${st.id}|${st.state}|${st.task}|${st.log[0] ?? ''}` : '';
@@ -442,10 +494,17 @@ renderer.setAnimationLoop(() => {
     if (st.dirty && boards < 3) { drawBoard(st); boards++; } // spread canvas redraws across frames
   }
   if (S.wallDirty) { S.wallDirty = false; drawWall(); }
-  renderer.render(scene, camera);
+  composer.render();
   labels.render(scene, camera);
   frames++; fpsT += dt;
-  if (fpsT >= 1) { $('fps').textContent = `${Math.round(frames / fpsT)} fps`; frames = 0; fpsT = 0; }
+  if (fpsT >= 1.5) {
+    const fps = frames / fpsT;
+    // hold 60: trade resolution for frame rate, then win it back when there is headroom
+    const next = fps < 55 ? Math.max(0.6, pixelRatio - 0.15) : fps > 59 ? Math.min(MAX_PR, pixelRatio + 0.05) : pixelRatio;
+    if (next !== pixelRatio) { pixelRatio = next; renderer.setPixelRatio(pixelRatio); composer.setPixelRatio(pixelRatio); }
+    $('fps').textContent = `${Math.round(fps)} fps · ${Math.round(pixelRatio * 100)}% res`;
+    frames = 0; fpsT = 0;
+  }
 });
 
 // ---------- sound: synthesized, off until the user turns it on ----------
@@ -581,6 +640,35 @@ function on(ev) {
   }
   if (!S.quiet) $('phase').textContent = phase();
 }
+
+// ---------- baked Blender depot (blender/depot.py) ----------
+// Lighting is baked in Cycles, so the room renders unlit: cheap enough for 60 fps, and it keeps the bounce light and AO.
+function loadDepot() {
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const urls = ['./depot.glb', './depot.json']; // .json = same scene embedded, for hosts that cannot serve .glb
+  const tryLoad = () => loader.load(urls.shift(), (gltf) => {
+    const keep = (o) => { for (let p = o; p; p = p.parent) if (DYN.has(p)) return true; return false; };
+    scene.traverse((o) => { if ((o.isMesh && !keep(o)) || o.isPointLight) o.visible = false; });
+    gltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const m = o.material;
+      o.material = new THREE.MeshBasicMaterial({ map: m.map ?? null, color: m.map ? 0xffffff : m.color, side: m.side });
+      o.matrixAutoUpdate = false; o.updateMatrix();
+    });
+    scene.add(gltf.scene);
+    walkGrid = buildWalkGrid(gltf.scene);
+    scene.fog.near = 22; scene.fog.far = 60;
+    $('fps').dataset.depot = 'baked';
+  }, (e) => { if (e.total) $('fps').textContent = `loading depot ${(e.loaded / 1e6).toFixed(1)} / ${(e.total / 1e6).toFixed(1)} MB`; },
+  () => { if (urls.length) tryLoad(); /* else the procedural office stays */ });
+  tryLoad();
+  new THREE.TextureLoader().load('./env.jpg', (t) => {
+    t.mapping = THREE.EquirectangularReflectionMapping;
+    t.colorSpace = THREE.SRGBColorSpace;
+    scene.environment = t; // reflections on the live steel parts (shutters, beacons)
+  }, undefined, () => {});
+}
+loadDepot();
 
 // ---------- data sources ----------
 async function connectServer() {
